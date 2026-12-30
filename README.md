@@ -38,8 +38,25 @@ powershell -ExecutionPolicy Bypass -File .\tail-light.ps1 -Stop
 | `-Gap` | `4` | Average seconds between streaks |
 | `-Tail` | `7` | Trail length, in LEDs |
 | `-Seconds` | `0` | How long to run; `0` means until stopped |
+| `-Startup` | off | For starting with Windows, described below |
 
 The connector order and LED counts match my own build. Use `Identify` to see yours, then change the `$Order`, `$Length` and `$Leds` defaults at the top of the script.
+
+## Start with Windows
+
+Run this once, with the path changed to where you keep the script. Use a folder path without spaces.
+
+```powershell
+Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'TailLight' -Value 'C:\Windows\System32\conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Path\To\tail-light.ps1 -Mode Whole -Startup'
+```
+
+The effect then runs without a window each time you sign in. `-Startup` waits 15 seconds for other lighting software to load, and is meant to reconnect if the controller drops out.
+
+To undo it:
+
+```powershell
+Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'TailLight'
+```
 
 ## How it works
 
