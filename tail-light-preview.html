@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tail light run: PC lighting preview</title>
+<style>
+:root{--bg:#0b0d12;--line:#2a2e38;--text:#ece7df;--dim:#a19c94;--gold:#ff9a2e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 Bahnschrift,"DIN Alternate","Segoe UI",system-ui,sans-serif}
+main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:32px;max-width:1240px;margin:auto;padding:24px;align-items:center;min-height:100vh}
+canvas{display:block;width:100%}
+#pc{max-height:calc(100vh - 130px);object-fit:contain}
+.strip{margin-top:12px}
+.strip span{display:block;color:var(--dim);font-size:14px;margin-bottom:4px}
+h1{font-size:30px;line-height:1.1;margin:0 0 8px;font-weight:600}
+p{margin:0 0 20px;color:var(--dim)}
+label,legend{display:flex;justify-content:space-between;font-size:15px;margin-bottom:6px;padding:0}
+output{color:var(--dim);font-variant-numeric:tabular-nums}
+.f{margin-bottom:18px}
+input[type=range]{width:100%;accent-color:var(--gold);margin:0;height:24px}
+fieldset{border:0;padding:0;margin:0 0 18px}
+.seg{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg label{margin:0;justify-content:center;padding:10px 6px;cursor:pointer}
+.seg input{position:absolute;opacity:0}
+.seg label:has(:checked){background:#2b2115;color:#ffc27a}
+.seg label:has(:focus-visible){outline:2px solid var(--gold);outline-offset:-2px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:22px}
+.cols label{display:block;margin:0}
+input[type=color]{display:block;width:100%;height:38px;margin-top:6px;border:1px solid var(--line);border-radius:8px;background:none;padding:3px;cursor:pointer}
+button{width:100%;padding:13px;border:0;border-radius:8px;background:#d3202a;color:#fff;font:600 17px/1 inherit;font-family:inherit;cursor:pointer}
+button:hover{background:#e63440}
+button:focus-visible,input:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+@media(max-width:860px){main{grid-template-columns:1fr;padding:16px;gap:20px}#pc{max-height:none}}
+</style>
+</head>
+<body>
+<main>
+  <section>
+    <canvas id="pc" role="img" aria-label="A PC case with a soft glow while a red streak speeds through the lights"></canvas>
+    <div class="strip"><span>The same effect on one straight LED strip</span><canvas id="strip" aria-hidden="true"></canvas></div>
+  </section>
+  <aside>
+    <h1>Tail light run</h1>
+    <p>A calm, soft glow, then a red car tears through it and leaves a fading trail.</p>
+    <fieldset><legend>Where the car drives</legend>
+      <div class="seg">
+        <label><input type="radio" name="route" value="all" checked>Whole PC</label>
+        <label><input type="radio" name="route" value="cable">Cables only</label>
+      </div></fieldset>
+    <div class="f"><label for="speed">Time to cross <output id="speedO"></output></label><input id="speed" type="range" min="0.5" max="3" step="0.1" value="1.3"></div>
+    <div class="f"><label for="gap">Wait between cars <output id="gapO"></output></label><input id="gap" type="range" min="1" max="15" step="0.5" value="3.5"></div>
+    <div class="f"><label for="tail">Trail length <output id="tailO"></output></label><input id="tail" type="range" min="60" max="700" step="10" value="300"></div>
+    <div class="cols"><label>Glow<input id="glow" type="color" value="#f1dc83"></label><label>Car<input id="car" type="color" value="#ff1420"></label></div>
+    <button id="go" type="button">Send a car now</button>
+  </aside>
+</main>
+<script>
+const $=i=>document.getElementById(i), pc=$('pc'), strip=$('strip'), W=1000, H=960, TAU=Math.PI*2;
+const cx=pc.getContext('2d'), sx=strip.getContext('2d');
+pc.width=W*1.5; pc.height=H*1.5; strip.width=1500; strip.height=66;
+const mk=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c};
+const led=mk(W,H), lx=led.getContext('2d'), b1=mk(W/8,H/8), b2=mk(W/28|0,H/28|0);
+const hex=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
+let glow=hex($('glow').value), car=hex($('car').value);
+
+/* Every LED has a distance s along the car's route, so the streak keeps one speed across parts. */
+const topS=x=>x-100, sideS=y=>800+(y-260), gpuS=x=>1300+(670-x), botS=x=>1800+(x-100), END=2620;
+const fans=[
+  ...[225,500,775].map(x=>({x,y:135,rx:112,ry:40,flat:1,s:topS})),
+  {x:800,y:375,rx:112,ry:112,s:(x,y)=>sideS(y)}, {x:800,y:625,rx:112,ry:112,s:(x,y)=>sideS(y)},
+  {x:140,y:400,rx:82,ry:82,s:(x,y)=>1300+(y-300)*.6},
+  {x:345,y:405,rx:70,ry:70,cooler:1,s:x=>1180+(430-x)},
+  ...[225,500,775].map(x=>({x,y:835,rx:112,ry:40,flat:1,s:botS}))
+];
+const segs=[]; // x1,y1,x2,y2,width,s,cable
+const line=(x1,y1,x2,y2,n,w,s,cable)=>{for(let i=0;i<n;i++){const q=cable?-.0006:.004,a=i/n+q,b=(i+1)/n-q,X=t=>x1+(x2-x1)*t,Y=t=>y1+(y2-y1)*t;
+  segs.push([X(a),Y(a),X(b),Y(b),w,s(X((a+b)/2),Y((a+b)/2)),cable])}};
+const ring=(f,k,w)=>{const n=40;for(let i=0;i<n;i++){const a=i/n*TAU,b=(i+1)/n*TAU,X=t=>f.x+Math.cos(t)*f.rx*k,Y=t=>f.y+Math.sin(t)*f.ry*k;
+  segs.push([X(a),Y(a),X(b),Y(b),w,f.s(X((a+b)/2),Y((a+b)/2))])}};
+for(const f of fans){ if(f.flat){ // slanted light lines on the frame, like the infinity-edge fans
+    const p=[[-125,-14],[-88,-50],[88,-50],[125,-14],[125,14],[88,50],[-88,50],[-125,14],[-125,-14]];
+    for(let i=0;i<8;i++) line(f.x+p[i][0],f.y+p[i][1],f.x+p[i+1][0],f.y+p[i+1][1],i%2||i==3||i==7?5:14,3,f.s);
+  } else if(!f.cooler) ring(f,1,8); }
+for(let i=0;i<9;i++) line(670,535+i*10,190,630+i*10,44,5,gpuS,1);              // GPU cable
+for(let i=0;i<9;i++) line(672,318+i*10,556,350+i*10,14,5,x=>950+(672-x),1);    // 24-pin cable
+for(const x of [478,508]) line(x,300,x,505,20,12,(x,y)=>1070+(y-300)*.6);       // memory
+
+const cars=[]; let next=1.6, last=0, now=0;
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const route=()=>document.querySelector('[name=route]:checked').value;
+const send=()=>cars.push({t:now,d:+$('speed').value,cable:route()==='cable',tail:+$('tail').value});
+const ease=p=>p*(.55+.45*p);                                                    // keeps accelerating
+
+function light(s,seed,cable,scale=1){
+  const breathe=.80+.07*Math.sin(now*1.3-s*.0035)+(reduce?0:.02*Math.sin(now*7+seed));
+  let hit=0,core=0,dim=0;
+  for(const c of cars){ if(c.cable&&!cable) continue;
+    const from=c.cable?880:-80, to=(c.cable?1800:END)+c.tail*3.2, end=from+(to-from)*ease((now-c.t)/c.d);
+    const d=(end-s)*scale; if(d<-60) continue;
+    const k=d<0?Math.exp(-(d*d)/300):Math.exp(-d/c.tail);
+    hit=Math.max(hit,k); core=Math.max(core,Math.exp(-(d*d)/700)); if(d>0) dim=Math.max(dim,Math.exp(-d/(c.tail*1.7)));
+  }
+  const m=Math.min(1,hit*1.5), base=breathe*(1-.6*dim);
+  return [0,1,2].map(i=>Math.min(255,glow[i]*base*(1-m)+car[i]*m*(.45+.75*hit)+core*70));
+}
+const rgb=(c,a=1)=>`rgba(${c[0]|0},${c[1]|0},${c[2]|0},${a})`;
+const rr=(c,x,y,w,h,r)=>{c.beginPath();c.roundRect(x,y,w,h,r)};
+
+function body(){
+  cx.setTransform(1.5,0,0,1.5,0,0); cx.globalCompositeOperation='source-over'; cx.clearRect(0,0,W,H);
+  rr(cx,20,20,960,920,64); cx.fillStyle='#23242a'; cx.fill(); cx.strokeStyle='#4a4a50'; cx.lineWidth=3; cx.stroke();
+  rr(cx,48,48,904,864,44); cx.fillStyle='#0e0f13'; cx.fill();
+  rr(cx,232,265,440,395,10); cx.fillStyle='#17181d'; cx.fill();
+  rr(cx,205,655,470,68,8); cx.fillStyle='#25262b'; cx.fill();                  // graphics card
+  for(const f of fans) if(!f.flat){const q=f.rx+(f.cooler?20:16); rr(cx,f.x-q,f.y-q,q*2,q*2,f.cooler?8:20); cx.fillStyle=f.cooler?'#34343a':'#2a2b31'; cx.fill()}
+  for(const x of [478,508]){rr(cx,x-10,290,20,226,4);cx.fillStyle='#3a3b41';cx.fill()}
+}
+function drawFans(){
+  for(const f of fans){ const c=light(f.s(f.x,f.y),f.x,0), l=light(f.s(f.x-f.rx*.7,f.y-(f.flat?0:f.ry*.7)),f.x,0), r=light(f.s(f.x+f.rx*.7,f.y+(f.flat?0:f.ry*.7)),f.x,0);
+    cx.save(); cx.translate(f.x,f.y); cx.scale(f.rx,f.ry);
+    cx.beginPath();cx.arc(0,0,.93,0,TAU);cx.fillStyle='#121317';cx.fill();
+    const g=cx.createLinearGradient(-.7,f.flat||f.cooler?0:-.7,.7,f.flat||f.cooler?0:.7); const a=f.flat?.5:.3; g.addColorStop(0,rgb(l,a));g.addColorStop(.5,rgb(c,a));g.addColorStop(1,rgb(r,a));
+    cx.fillStyle=g; const rot=reduce?0:now*3.2;
+    for(let i=0;i<7;i++){cx.save();cx.rotate(rot+i*TAU/7);cx.beginPath();cx.moveTo(.2,0);cx.quadraticCurveTo(.6,-.32,.9,-.06);cx.arc(0,0,.9,-.06,.5);cx.quadraticCurveTo(.5,.12,.2,.16);cx.fill();cx.restore()}
+    cx.beginPath();cx.arc(0,0,.27,0,TAU);cx.fillStyle='#3a3a40';cx.fill();cx.lineWidth=.03;cx.strokeStyle=rgb(c,.6);cx.stroke();
+    cx.restore(); }
+}
+function bloom(){
+  lx.clearRect(0,0,W,H); lx.lineCap='butt';
+  segs.forEach((g,i)=>{lx.strokeStyle=rgb(light(g[5],i*1.7,g[6]));lx.lineWidth=g[4];lx.beginPath();lx.moveTo(g[0],g[1]);lx.lineTo(g[2],g[3]);lx.stroke()});
+  for(const b of [b1,b2]){const x=b.getContext('2d');x.clearRect(0,0,b.width,b.height);x.imageSmoothingQuality='high';x.drawImage(led,0,0,b.width,b.height)}
+  cx.save(); rr(cx,20,20,960,920,64); cx.clip(); cx.imageSmoothingQuality='high'; cx.drawImage(led,0,0);
+  cx.globalCompositeOperation='lighter'; cx.globalAlpha=.7; cx.drawImage(b1,0,0,W,H); cx.globalAlpha=.75; cx.drawImage(b2,0,0,W,H);
+  cx.restore();
+}
+function drawStrip(){
+  sx.globalCompositeOperation='source-over'; sx.clearRect(0,0,1500,66); const n=60,w=1500/n, only=route()==='cable';
+  for(let i=0;i<n;i++){const s=only?880+920*i/n:END*i/n, c=light(s,i,1);
+    const g=sx.createRadialGradient(i*w+w/2,33,2,i*w+w/2,33,34);g.addColorStop(0,rgb(c,.75));g.addColorStop(1,rgb(c,0));sx.globalCompositeOperation='lighter';sx.fillStyle=g;sx.fillRect(i*w-24,0,w+48,66);
+    sx.globalCompositeOperation='source-over';sx.fillStyle=rgb(c);sx.fillRect(i*w+5,25,w-10,16)}
+}
+function frame(ms){
+  const dt=Math.min(.05,(ms-last)/1000||0); last=ms; now+=dt;
+  if(!reduce&&now>next){send();next=now+ +$('speed').value+ +$('gap').value*(.75+Math.random()*.5)}   // slightly random, so it feels sudden
+  while(cars.length&&now-cars[0].t>cars[0].d*1.6+.2) cars.shift();
+  body();drawFans();bloom();drawStrip(); requestAnimationFrame(frame);
+}
+const show=()=>{$('speedO').value=(+$('speed').value).toFixed(1)+' s';$('gapO').value='about '+$('gap').value+' s';$('tailO').value=$('tail').value<200?'short':$('tail').value<450?'medium':'long'};
+['speed','gap','tail'].forEach(i=>$(i).addEventListener('input',()=>{show();if(i==='gap')next=Math.min(next,now+ +$('gap').value)}));
+$('glow').oninput=e=>glow=hex(e.target.value); $('car').oninput=e=>car=hex(e.target.value);
+$('go').onclick=()=>{send();next=Math.max(next,now+ +$('speed').value+ +$('gap').value)};
+document.querySelectorAll('[name=route]').forEach(r=>r.onchange=()=>{cars.length=0;send();next=now+ +$('speed').value+ +$('gap').value});
+show(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
